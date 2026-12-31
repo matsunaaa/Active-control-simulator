@@ -1,0 +1,44 @@
+{
+  "source_file": "Guided Rocket.ork",
+  "simulation_name": "Extra Power (6-10 Nickels)",
+  "motor": {
+    "manufacturer": "AeroTech",
+    "designation": "F32T",
+    "delay_s": 8.0,
+    "diameter_m": 0.024,
+    "length_m": 0.095
+  },
+  "loaded_mass_kg": 0.643,
+  "burnout_mass_kg": 0.617,
+  "motor_init_mass_kg": 0.064,
+  "motor_spent_mass_kg": 0.038,
+  "dry_mass_no_motor_kg": 0.579,
+  "ref_area_m2": 0.008,
+  "ref_diameter_m": 0.10093,
+  "launch_rod_length_m": 1.0,
+  "rho_0_kg_m3": 1.225,
+  "cd_closed_median": 0.181,
+  "k_closed_0_kg_m": 0.0008869,
+  "proxy_brake_cd": 1.2,
+  "proxy_brake_diameter_m": 0.057999999999999996,
+  "proxy_brake_area_m2": 0.0026421,
+  "delta_k_max_0_kg_m": 0.0019419,
+  "k_open_0_kg_m": 0.0028288,
+  "proxy_brake_deploy_time_s": 4.1,
+  "cg_burnout_m": 0.299,
+  "cp_burnout_m": 0.436,
+  "stability_calibers_burnout": 1.371,
+  "events": {
+    "liftoff_s": 0.242,
+    "burnout_s": 2.064,
+    "apogee_s": 7.457
+  },
+  "reference_metrics": {
+    "max_altitude_m": 248.46,
+    "max_velocity_mps": 68.855,
+    "max_accel_mps2": 81.157,
+    "max_mach": 0.202,
+    "time_to_apogee_s": 7.457,
+    "optimum_altitude_m": 254.8787090732099
+  }
+}

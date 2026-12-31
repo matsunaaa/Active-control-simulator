@@ -1,0 +1,40 @@
+# Local agent instructions
+AGENTS.md
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Packaging & build artifacts
+build/
+dist/
+*.egg-info/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Generated plots, logs & temp files
+plots/
+*.png
+*.log
+*.tmp
+rocket_tmp.xml
+
+# Regenerable synthetic & local calibration outputs
+data/synthetic_*.csv
+data/calibrated_params.json
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
