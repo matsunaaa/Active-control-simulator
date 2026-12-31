@@ -20,18 +20,32 @@ import math
 from typing import Optional, Tuple
 
 
+try:
+    from .config import get_section as _get_section
+except ImportError:  # pragma: no cover - supports flat deployment on Pi Zero
+    from config import get_section as _get_section
+
+
+_EST = _get_section("estimator")
+
+
 @dataclass
 class EstimatorConfig:
-    """Noise and gating parameters for the barometer + IMU Kalman filter."""
+    """Noise and gating parameters for the barometer + IMU Kalman filter.
 
-    baro_noise_std_m: float = 0.25          # BMP581 altitude measurement std (m)
-    accel_process_std_mps2: float = 0.35    # IMU accel process noise std (m/s^2)
-    bias_rw_std_mps2_sqrt_s: float = 0.02   # Accelerometer bias random walk (m/s^2 / sqrt(s))
-    init_alt_std_m: float = 1.0
-    init_vel_std_mps: float = 1.0
-    init_bias_std_mps2: float = 0.5
-    innovation_gate_sigma: Optional[float] = 8.0  # Reject gross baro outliers (> N sigma)
-    accel_clamp_mps2: float = 250.0         # Sanity clamp on net vertical accel
+    Defaults are loaded from the `estimator:` section of `config.yaml`.
+    """
+
+    baro_noise_std_m: float = float(_EST["baro_noise_std_m"])
+    accel_process_std_mps2: float = float(_EST["accel_process_std_mps2"])
+    bias_rw_std_mps2_sqrt_s: float = float(_EST["bias_rw_std_mps2_sqrt_s"])
+    init_alt_std_m: float = float(_EST["init_alt_std_m"])
+    init_vel_std_mps: float = float(_EST["init_vel_std_mps"])
+    init_bias_std_mps2: float = float(_EST["init_bias_std_mps2"])
+    innovation_gate_sigma: Optional[float] = (
+        None if _EST.get("innovation_gate_sigma") is None else float(_EST["innovation_gate_sigma"])
+    )
+    accel_clamp_mps2: float = float(_EST["accel_clamp_mps2"])
 
 
 class KalmanFilter3State:

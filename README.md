@@ -15,7 +15,7 @@ Extracted directly from `Guided Rocket.ork` via `python -m src.extract_ork` (`da
 | Length / Max diameter | `0.705 m` / `0.100 m` (`A_ref = 0.00800 m²`) |
 | Motor | AeroTech F32T (F32-8), burnout `t = 2.064 s` |
 | Closed-rocket drag (from `.ork`) | `k_closed_0 = 0.000887 kg/m` (`Cd_med = 0.1810` on `A_ref = 0.00800 m²`) |
-| Airbrake parameters (in `src/config.py`) | `brake_cd = 1.20`, `brake_area_m2 = 0.002642 m²` (`58 mm` eq.), `deploy_speed = 600 deg/s` (`10.0 /s`), `exponent = 1.0` |
+| Airbrake parameters (in `config.yaml`) | `brake_cd = 1.20`, `brake_area_m2 = 0.002642 m²` (`58 mm` eq.), `deploy_speed = 600 deg/s` (`10.0 /s`), `exponent = 1.0` |
 | Nominal closed-airbrake apogee (sim) | `253.90 m` (`833.0 ft`) |
 | Full-open airbrake apogee (`u = 1` @ burnout) | `205.65 m` (`674.7 ft`) — **`~158 ft` control authority** |
 | Default target apogee | `243.84 m` (`800.0 ft`) |
@@ -23,11 +23,8 @@ Extracted directly from `Guided Rocket.ork` via `python -m src.extract_ork` (`da
 
 ## Repository Structure
 
-- `src/config.py` — **Centralized pure-Python config** with three editable blocks:
-  - `AirbrakeConfig`: `brake_cd`, `brake_area_m2`, `deploy_curve_exponent`, `deploy_speed_deg_per_s`, `full_stroke_deg` (or direct `deploy_speed_per_s` override), `servo_latency_s`, `servo_deadband`.
-  - `FlightConfig`: `target_apogee_ft`, `wind_speed_mps`, `wind_direction_deg`, `launch_rod_tilt_deg`, `mass_scale`, `thrust_scale`, `air_density_ratio`, `launch_alt_msl_m`, `sea_level_pressure_pa`.
-  - `SensorNoiseConfig`: `baro_pressure_std_pa`, `baro_alt_std_m`, `baro_bias_m`, `accel_std_mps2`, `accel_bias_mps2`, `gyro_std_rps`, `gyro_bias_rps`.
-  - Shared `pressure_to_alt_isa()` and `alt_isa_to_pressure()` temperature-independent helpers.
+- `config.yaml` — **Single editable config file** containing every tunable number across `vehicle`, `airbrake`, `flight`, `sensors`, `estimator`, `controller`, `sim`, and `monte_carlo` with inline `#` unit comments.
+- `src/config.py` — Pure-Python stdlib YAML loader (no PyYAML required on Raspberry Pi Zero) exposing typed dataclasses plus `pressure_to_alt_isa()` and `alt_isa_to_pressure()`.
 - `src/algorithm.py` — **Pluggable algorithm file** exporting a single public function:
   `compute_airbrake_cmd(dt, accel_z, gyro, baro_alt_m, config) -> float` (`[0.0, 1.0]`). Swap or edit this file without touching `sim.py`.
 - `src/controller.py` — Standalone `AirbrakeController` class (state machine, Rodrigues gyro tilt tracker, analytical apogee predictor, bisection inverse-drag control law, safety locks).
@@ -45,10 +42,10 @@ python -m pytest -v
 python -m src.extract_ork
 ```
 
-### Run Simulation (Editing `src/config.py` or Passing CLI Flags)
+### Run Simulation (Editing `config.yaml` or Passing CLI Flags)
 
 ```bash
-# Default values from src/config.py
+# Uses all defaults from config.yaml
 python -m src.sim --mode nominal --plot
 
 # Override flight, airbrake, and sensor noise parameters from the CLI
@@ -75,7 +72,7 @@ python -m src.sysid data/launch1.csv --mass-kg 0.617 --out data/calibrated_param
 
 ## Deploying to Raspberry Pi Zero
 
-Copy `src/algorithm.py`, `src/config.py`, `src/controller.py`, and `src/estimator.py` onto the Pi Zero (all four are pure Python stdlib with flat-import fallback):
+Copy `config.yaml`, `src/algorithm.py`, `src/config.py`, `src/controller.py`, and `src/estimator.py` onto the Pi Zero (all Python files are pure stdlib with zero PyYAML/NumPy/SciPy dependency):
 
 ```python
 from algorithm import compute_airbrake_cmd

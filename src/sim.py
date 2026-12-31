@@ -42,6 +42,7 @@ from .config import (
     SENSOR_NOISE_CONFIG,
     SensorNoiseConfig,
     alt_isa_to_pressure,
+    get_section as _get_section,
     pressure_to_alt_isa,
 )
 from .controller import (
@@ -50,6 +51,11 @@ from .controller import (
     G0,
     isa_density_ratio,
 )
+
+
+_VEH = _get_section("vehicle")
+_SIM = _get_section("sim")
+_MC = _get_section("monte_carlo")
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -100,37 +106,37 @@ class MotorCurve:
 
 @dataclass
 class VehicleParams:
-    """Physical truth parameters for the rocket simulation."""
+    """Physical truth parameters for the rocket simulation (from `config.yaml`)."""
 
-    dry_mass_burnout_kg: float = 0.617 * FLIGHT_CONFIG.mass_scale
-    k_closed_0: float = 0.000887                                 # Sea-level 0.5*rho_0*Cd*A (closed)
-    delta_k_max_0: float = AIRBRAKE_CONFIG.delta_k_max_0         # From src/config.py AirbrakeConfig
+    dry_mass_burnout_kg: float = float(_VEH["dry_mass_burnout_kg"]) * FLIGHT_CONFIG.mass_scale
+    k_closed_0: float = float(_VEH["k_closed_0"])
+    delta_k_max_0: float = AIRBRAKE_CONFIG.delta_k_max_0
     area_curve_exponent: float = AIRBRAKE_CONFIG.deploy_curve_exponent
-    ref_area_m2: float = 0.008                                   # Reference area from Guided Rocket.ork
+    ref_area_m2: float = float(_VEH["ref_area_m2"])
     launch_rod_length_m: float = FLIGHT_CONFIG.launch_rod_length_m
     launch_rod_angle_deg: float = FLIGHT_CONFIG.launch_rod_tilt_deg
     # 2D stability/aerodynamic parameters
-    static_margin_m: float = 0.137                               # CP - CG at burnout (0.436 - 0.299)
-    cn_alpha_per_rad: float = 9.5                                # Normal force slope (3-fin rocket)
-    moi_pitch_kg_m2: float = 0.032                               # Longitudinal moment of inertia
-    pitch_damping: float = 0.035                                 # Pitch rate damping (N*m*s/rad)
+    static_margin_m: float = float(_VEH["static_margin_m"])
+    cn_alpha_per_rad: float = float(_VEH["cn_alpha_per_rad"])
+    moi_pitch_kg_m2: float = float(_VEH["moi_pitch_kg_m2"])
+    pitch_damping: float = float(_VEH["pitch_damping"])
     # Environment
     rho_ratio_ref: float = FLIGHT_CONFIG.air_density_ratio
     launch_alt_msl_m: float = FLIGHT_CONFIG.launch_alt_msl_m
-    wind_mps: float = FLIGHT_CONFIG.wind_x_mps                   # Projected wind in 2D pitch plane (+x)
+    wind_mps: float = FLIGHT_CONFIG.wind_x_mps
     wind_gust_std_mps: float = 0.0
     thrust_scale: float = FLIGHT_CONFIG.thrust_scale
     # Recovery proxy (disabled during apogee control eval; optional for passive descent)
-    chute_enabled: bool = False
-    chute_delay_after_apogee_s: float = 1.0
-    chute_k_0: float = 0.089
-    main_chute_alt_m: float = 121.92
-    main_chute_k_0: float = 0.35
+    chute_enabled: bool = bool(_VEH["chute_enabled"])
+    chute_delay_after_apogee_s: float = float(_VEH["chute_delay_after_apogee_s"])
+    chute_k_0: float = float(_VEH["chute_k_0"])
+    main_chute_alt_m: float = float(_VEH["main_chute_alt_m"])
+    main_chute_k_0: float = float(_VEH["main_chute_k_0"])
 
 
 @dataclass
 class ServoConfig:
-    """Servo actuator dynamics (defaults sourced from `src/config.py`)."""
+    """Servo actuator dynamics (defaults sourced from `config.yaml`)."""
 
     max_rate_per_s: float = AIRBRAKE_CONFIG.max_rate_per_s
     latency_s: float = AIRBRAKE_CONFIG.servo_latency_s
@@ -139,20 +145,20 @@ class ServoConfig:
 
 @dataclass
 class SimConfig:
-    """Top-level simulator settings."""
+    """Top-level simulator settings (defaults sourced from `config.yaml`)."""
 
-    dt: float = 0.01                         # Fixed 100 Hz physics loop
-    substeps: int = 2                        # RK4 substeps per physics tick
-    dim: int = 2                             # 1 (vertical) or 2 (pitch-plane)
-    pad_wait_s: float = 0.50                 # Pre-ignition stationary pad log time
-    max_time_s: float = 12.0                 # Stop simulation after this flight time
-    stop_after_apogee_s: float = 1.0         # Stop shortly after apogee (0 to disable)
-    controller_period_steps: int = 1         # 1 => 100 Hz, 2 => 50 Hz
+    dt: float = float(_SIM["dt_s"])
+    substeps: int = int(_SIM["substeps"])
+    dim: int = int(_SIM["dim"])
+    pad_wait_s: float = float(_SIM["pad_wait_s"])
+    max_time_s: float = float(_SIM["max_time_s"])
+    stop_after_apogee_s: float = float(_SIM["stop_after_apogee_s"])
+    controller_period_steps: int = int(_SIM["controller_period_steps"])
     enable_controller: bool = True
     vehicle: VehicleParams = field(default_factory=VehicleParams)
     sensors: SensorNoiseConfig = field(default_factory=lambda: replace(SENSOR_NOISE_CONFIG))
     servo: ServoConfig = field(default_factory=ServoConfig)
-    seed: Optional[int] = 42
+    seed: Optional[int] = None if _SIM.get("seed") is None else int(_SIM["seed"])
 
 
 @dataclass
@@ -205,26 +211,26 @@ class SimResult:
 
 @dataclass
 class MonteCarloConfig:
-    """Uncertainty ranges for Monte Carlo robustness evaluation."""
+    """Uncertainty ranges for Monte Carlo evaluation (defaults from `config.yaml`)."""
 
-    n_trials: int = 200
-    seed: int = 12345
-    thrust_scale_std: float = 0.03
-    mass_std_kg: float = 0.010
-    k_closed_rel_std: float = 0.10
-    delta_k_rel_std: float = 0.10
-    rho_rel_std: float = 0.03
-    launch_angle_max_deg: float = 6.0
-    wind_mps_std: float = 2.0
-    wind_gust_std_mps: float = 0.5
-    baro_std_range_m: Tuple[float, float] = (0.12, 0.35)
-    baro_bias_std_m: float = 0.5
-    accel_std_range_mps2: Tuple[float, float] = (0.08, 0.25)
-    accel_bias_std_mps2: float = 0.25
-    gyro_bias_std_rps: float = 0.008
-    servo_rate_range: Tuple[float, float] = (7.0, 12.0)
-    servo_latency_range_s: Tuple[float, float] = (0.01, 0.04)
-    area_exp_range: Tuple[float, float] = (0.85, 1.25)
+    n_trials: int = int(_MC["n_trials"])
+    seed: int = int(_MC["seed"])
+    thrust_scale_std: float = float(_MC["thrust_scale_std"])
+    mass_std_kg: float = float(_MC["mass_std_kg"])
+    k_closed_rel_std: float = float(_MC["k_closed_rel_std"])
+    delta_k_rel_std: float = float(_MC["delta_k_rel_std"])
+    rho_rel_std: float = float(_MC["rho_rel_std"])
+    launch_angle_max_deg: float = float(_MC["launch_angle_max_deg"])
+    wind_mps_std: float = float(_MC["wind_mps_std"])
+    wind_gust_std_mps: float = float(_MC["wind_gust_std_mps"])
+    baro_std_range_m: Tuple[float, float] = (float(_MC["baro_std_range_m"][0]), float(_MC["baro_std_range_m"][1]))
+    baro_bias_std_m: float = float(_MC["baro_bias_std_m"])
+    accel_std_range_mps2: Tuple[float, float] = (float(_MC["accel_std_range_mps2"][0]), float(_MC["accel_std_range_mps2"][1]))
+    accel_bias_std_mps2: float = float(_MC["accel_bias_std_mps2"])
+    gyro_bias_std_rps: float = float(_MC["gyro_bias_std_rps"])
+    servo_rate_range: Tuple[float, float] = (float(_MC["servo_rate_range"][0]), float(_MC["servo_rate_range"][1]))
+    servo_latency_range_s: Tuple[float, float] = (float(_MC["servo_latency_range_s"][0]), float(_MC["servo_latency_range_s"][1]))
+    area_exp_range: Tuple[float, float] = (float(_MC["area_exp_range"][0]), float(_MC["area_exp_range"][1]))
 
 
 def _simulate_barometer(
@@ -791,8 +797,8 @@ def _plot_mc(stats_active: Dict[str, object], stats_passive: Dict[str, object], 
 def main() -> None:
     parser = argparse.ArgumentParser(description="TARC Active Airbrake Flight Simulator")
     parser.add_argument("--mode", choices=["nominal", "mc", "gen-launch1"], default="nominal")
-    parser.add_argument("--dim", type=int, choices=[1, 2], default=2)
-    parser.add_argument("--trials", type=int, default=300)
+    parser.add_argument("--dim", type=int, choices=[1, 2], default=int(_SIM["dim"]))
+    parser.add_argument("--trials", type=int, default=int(_MC["n_trials"]))
     parser.add_argument("--adapt", action="store_true", help="Enable online drag adaptation")
     parser.add_argument("--plot", action="store_true", help="Save PNG plots to plots/")
     parser.add_argument("--out", type=Path, default=DATA_DIR / "synthetic_launch1.csv")
@@ -850,7 +856,7 @@ def main() -> None:
 
     c_cfg = ControllerConfig(
         target_apogee_m=fl_cfg.target_apogee_m,
-        burnout_mass_kg=0.617 * fl_cfg.mass_scale,
+        burnout_mass_kg=float(_VEH["dry_mass_burnout_kg"]) * fl_cfg.mass_scale,
         delta_k_max_0=ab_cfg.delta_k_max_0,
         area_curve_exponent=ab_cfg.deploy_curve_exponent,
         rho_ratio_ref=fl_cfg.air_density_ratio,
@@ -858,7 +864,7 @@ def main() -> None:
         enable_drag_adaptation=args.adapt,
     )
     vp = VehicleParams(
-        dry_mass_burnout_kg=0.617 * fl_cfg.mass_scale,
+        dry_mass_burnout_kg=float(_VEH["dry_mass_burnout_kg"]) * fl_cfg.mass_scale,
         delta_k_max_0=ab_cfg.delta_k_max_0,
         area_curve_exponent=ab_cfg.deploy_curve_exponent,
         launch_rod_angle_deg=fl_cfg.launch_rod_tilt_deg,

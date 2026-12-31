@@ -1,0 +1,132 @@
+# =============================================================================
+# Active-Control-Simulator — Configuration
+# =============================================================================
+# Every tunable number for the rocket, airbrakes, environment, sensors,
+# Kalman filter, flight controller, simulator, and Monte Carlo
+#
+# Note: Motor thrust curve & closed-rocket baseline come from Guided Rocket.ork
+# via `python -m src.extract_ork`. Barometer altitude always uses the
+# temperature-independent ISA formula:
+#   h = 44330 * (1 - (P / P0) ** 0.190295)
+# =============================================================================
+
+vehicle:
+  dry_mass_burnout_kg: 0.617        # kg — rocket dry mass (0.579) + spent F32 casing (0.038)
+  k_closed_0: 0.000887              # kg/m — sea-level 0.5*rho0*Cd*A with brakes closed
+  ref_area_m2: 0.008                # m^2 — OpenRocket reference area (0.100 m OD housing)
+  static_margin_m: 0.137            # m — CP - CG at burnout (0.436 - 0.299)
+  cn_alpha_per_rad: 9.5             # 1/rad — normal force curve slope (2D pitch stability)
+  moi_pitch_kg_m2: 0.032            # kg*m^2 — longitudinal pitch moment of inertia
+  pitch_damping: 0.035              # N*m*s/rad — aerodynamic pitch rate damping
+  chute_enabled: false              # bool — enable passive descent chutes after apogee
+  chute_delay_after_apogee_s: 1.0   # s — drogue delay after apogee
+  chute_k_0: 0.089                  # kg/m — ~12 in drogue drag parameter
+  main_chute_alt_m: 121.92          # m — main chute deploy altitude AGL (400 ft)
+  main_chute_k_0: 0.35              # kg/m — ~24 in main chute drag parameter
+
+airbrake:
+  brake_cd: 1.20                    # dimensionless — flat-plate/flap drag coefficient
+  brake_area_m2: 0.002642079        # m^2 — total deployed projected area (eq. 58 mm disk)
+  deploy_curve_exponent: 1.0        # dimensionless — drag fraction = u ** exponent (1.0 = linear)
+  deploy_speed_deg_per_s: 600.0     # deg/s — KST X10 Mini V8.0 (~0.10 s per 60 deg stroke)
+  full_stroke_deg: 60.0             # deg — servo angular travel from u=0.0 to u=1.0
+  deploy_speed_per_s: null          # fraction/s — optional direct override (null = deg_s / stroke)
+  servo_latency_s: 0.02             # s — command-to-motion transport delay
+  servo_deadband: 0.003             # fraction — minimum command delta before servo moves
+
+flight:
+  target_apogee_ft: 800.0           # ft — target apogee altitude AGL (243.84 m)
+  wind_speed_mps: 0.0               # m/s — steady horizontal wind magnitude
+  wind_direction_deg: 0.0           # deg — 0=+x tailwind, 180=-x headwind, 90/270=crosswind
+  launch_rod_tilt_deg: 0.0          # deg — launch rail angle from vertical (+x plane)
+  launch_rod_length_m: 1.0          # m — rail length before free aerodynamic flight
+  mass_scale: 1.0                   # dimensionless — multiplies burnout mass (1.02 = +2% heavier)
+  thrust_scale: 1.0                 # dimensionless — multiplies motor thrust curve
+  air_density_ratio: 1.0            # dimensionless — launch-site rho / 1.225 kg/m^3
+  launch_alt_msl_m: 0.0             # m — launch site elevation above mean sea level
+  sea_level_pressure_pa: 101325.0   # Pa — ISA standard reference pressure P0
+
+sensors:
+  baro_pressure_std_pa: 0.0         # Pa — direct BMP581 pressure RMS noise (~2.4 Pa ≈ 0.20 m)
+  baro_alt_std_m: 0.20              # m — equivalent/additional BMP581 altitude RMS noise
+  baro_bias_m: 0.0                  # m — constant barometer altitude bias
+  pressure_base_pa: 101325.0        # Pa — reference P0 used by temperature-independent ISA math
+  temp_base_c: 15.0                 # deg C — logged reference only (never used in baro math)
+  accel_std_mps2: 0.15              # m/s^2 — BMI088 accelerometer RMS noise
+  accel_bias_mps2: 0.0              # m/s^2 — BMI088 vertical accelerometer bias
+  accel_sat_mps2: 156.9064          # m/s^2 — BMI088 +/-16g saturation limit
+  gyro_std_rps: 0.005               # rad/s — BMI088 gyroscope RMS noise
+  gyro_bias_rps: [0.0, 0.0, 0.0]    # rad/s — BMI088 [gx, gy, gz] constant bias
+
+estimator:
+  baro_noise_std_m: 0.25            # m — Kalman filter barometer measurement std (sqrt(R))
+  accel_process_std_mps2: 0.35      # m/s^2 — IMU acceleration process noise std
+  bias_rw_std_mps2_sqrt_s: 0.02     # m/s^2/sqrt(s) — accelerometer bias random walk std
+  init_alt_std_m: 1.0               # m — initial altitude uncertainty
+  init_vel_std_mps: 1.0             # m/s — initial vertical velocity uncertainty
+  init_bias_std_mps2: 0.5           # m/s^2 — initial accelerometer bias uncertainty
+  innovation_gate_sigma: 8.0        # sigma — reject gross baro outliers (null disables gating)
+  accel_clamp_mps2: 250.0           # m/s^2 — sanity clamp on net vertical acceleration input
+
+controller:
+  liftoff_accel_mps2: 25.0          # m/s^2 — specific force threshold (~2.5g) for liftoff
+  liftoff_confirm_s: 0.05           # s — sustained time above liftoff_accel_mps2
+  liftoff_backup_alt_m: 6.0         # m — backup baro altitude rise trigger for liftoff
+  burnout_accel_mps2: 2.0           # m/s^2 — specific force threshold for motor burnout
+  burnout_confirm_s: 0.08           # s — sustained time below burnout_accel_mps2
+  min_burn_time_s: 1.20             # s — minimum flight time before allowing burnout detect
+  apogee_vel_mps: -1.0              # m/s — negative velocity threshold for apogee detect
+  apogee_confirm_s: 0.10            # s — sustained time below apogee_vel_mps
+  apogee_drop_m: 5.0                # m — backup altitude drop below peak to detect apogee
+  landed_alt_m: 10.0                # m — AGL altitude ceiling for landed detection
+  landed_vel_mps: 1.5               # m/s — speed ceiling for landed detection
+  landed_confirm_s: 1.0             # s — sustained quiet time to enter LANDED
+  deploy_delay_s: 0.15              # s — post-burnout settle delay before deploying brakes
+  min_deploy_alt_m: 25.0            # m — minimum AGL altitude required to deploy brakes
+  max_deploy_vel_mps: 75.0          # m/s — maximum vertical velocity allowed for deployment
+  min_active_vel_mps: 5.0           # m/s — retract near apogee (raise to 10-12 to stop buzz)
+  max_tilt_deg: 35.0                # deg — retract if zenith tilt exceeds this safety limit
+  max_coast_time_s: 9.0             # s — hard flight-time cutoff for active brakes
+  max_consecutive_faults: 10        # count — retract after N consecutive NaN/Inf samples
+  tilt_cutoff_latch: true           # bool — stay retracted for remainder of flight if tilt trips
+  apogee_deadband_m: 0.10           # m — ignore tiny predicted overshoot noise
+  bisection_iters: 14               # count — inverse-drag bisection iterations per tick
+  enable_drag_adaptation: false     # bool — online coast drag-scale estimation from IMU
+  drag_adapt_alpha: 0.06            # dimensionless — EMA smoothing gain for drag scale
+  drag_adapt_min_vel_mps: 18.0      # m/s — minimum velocity to update drag scale
+  drag_scale_min: 0.70              # dimensionless — lower clamp on adapted drag scale
+  drag_scale_max: 1.40              # dimensionless — upper clamp on adapted drag scale
+  dt_min_s: 0.0001                  # s — lower dt sanity clamp
+  dt_max_s: 0.25                    # s — upper dt sanity clamp
+  pad_filter_alpha: 0.05            # dimensionless — EMA rate for pad baseline before liftoff
+  use_gravity_from_pad: false       # bool — use measured pad accel_z as gravity reference
+
+sim:
+  dt_s: 0.01                        # s — fixed physics loop step (100 Hz)
+  substeps: 2                       # count — RK4 substeps per physics tick
+  dim: 2                            # count — 1 (vertical) or 2 (pitch-plane 2D)
+  pad_wait_s: 0.50                  # s — pre-ignition stationary pad logging duration
+  max_time_s: 12.0                  # s — maximum simulated flight time after ignition
+  stop_after_apogee_s: 1.0          # s — stop sim this long after apogee (0 disables)
+  controller_period_steps: 1        # count — 1 => 100 Hz controller, 2 => 50 Hz
+  seed: 42                          # int — RNG seed for reproducible nominal runs
+
+monte_carlo:
+  n_trials: 300                     # count — number of randomized flight trials
+  seed: 12345                       # int — RNG seed for Monte Carlo ensemble
+  thrust_scale_std: 0.03            # dimensionless — 1-sigma thrust scaling uncertainty
+  mass_std_kg: 0.010                # kg — 1-sigma burnout mass uncertainty
+  k_closed_rel_std: 0.10            # dimensionless — 1-sigma relative closed-drag uncertainty
+  delta_k_rel_std: 0.10             # dimensionless — 1-sigma relative brake-drag uncertainty
+  rho_rel_std: 0.03                 # dimensionless — 1-sigma relative air density uncertainty
+  launch_angle_max_deg: 6.0         # deg — max uniform launch rod tilt (0 to max)
+  wind_mps_std: 2.0                 # m/s — 1-sigma horizontal wind speed variation
+  wind_gust_std_mps: 0.5            # m/s — per-step wind gust turbulence std
+  baro_std_range_m: [0.12, 0.35]    # m — uniform range of BMP581 altitude noise std
+  baro_bias_std_m: 0.5              # m — 1-sigma constant barometer bias
+  accel_std_range_mps2: [0.08, 0.25] # m/s^2 — uniform range of BMI088 accel noise std
+  accel_bias_std_mps2: 0.25         # m/s^2 — 1-sigma vertical accel bias
+  gyro_bias_std_rps: 0.008          # rad/s — 1-sigma per-axis gyro bias
+  servo_rate_range: [7.0, 12.0]     # fraction/s — uniform range of servo slew rate
+  servo_latency_range_s: [0.01, 0.04] # s — uniform range of servo transport latency
+  area_exp_range: [0.85, 1.25]      # dimensionless — uniform range of brake curve exponent

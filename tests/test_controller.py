@@ -63,6 +63,16 @@ def test_airbrake_config_derived_parameters():
     assert math.isclose(ab_ov.max_rate_per_s, 7.5, rel_tol=1e-9)
 
 
+def test_stdlib_yaml_loader_matches_pyyaml():
+    """Pure-Python YAML loader in config.py must match standard yaml.safe_load."""
+    import yaml
+    from src.config import DEFAULT_CONFIG_PATH, load_yaml_config
+
+    parsed_stdlib = load_yaml_config(DEFAULT_CONFIG_PATH)
+    parsed_pyyaml = yaml.safe_load(DEFAULT_CONFIG_PATH.read_text(encoding="utf-8"))
+    assert parsed_stdlib == parsed_pyyaml
+
+
 def test_apogee_predictor_matches_rk4():
     """Analytical midpoint-density predictor should closely match RK4 integration."""
     for alt, vel, k0 in [

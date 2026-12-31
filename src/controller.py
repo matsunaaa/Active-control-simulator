@@ -29,11 +29,15 @@ import math
 from typing import Optional, Tuple
 
 try:
-    from .config import AIRBRAKE_CONFIG, FLIGHT_CONFIG
+    from .config import AIRBRAKE_CONFIG, FLIGHT_CONFIG, get_section as _get_section
     from .estimator import EstimatorConfig, KalmanFilter3State
 except ImportError:  # pragma: no cover - supports flat deployment on Pi Zero
-    from config import AIRBRAKE_CONFIG, FLIGHT_CONFIG
+    from config import AIRBRAKE_CONFIG, FLIGHT_CONFIG, get_section as _get_section
     from estimator import EstimatorConfig, KalmanFilter3State
+
+
+_VEH = _get_section("vehicle")
+_CTL = _get_section("controller")
 
 
 G0 = 9.80665
@@ -59,12 +63,12 @@ class ControllerConfig:
     calibrated Launch 1 `sysid.py` outputs before active flight.
     """
 
-    # Target apogee (sourced from src/config.py -> FlightConfig)
+    # Target apogee (loaded from config.yaml -> flight)
     target_apogee_m: float = FLIGHT_CONFIG.target_apogee_m
 
-    # Vehicle mass & aerodynamic drag parameters: k = 0.5 * rho_0 * Cd * A (kg/m)
-    burnout_mass_kg: float = 0.617 * FLIGHT_CONFIG.mass_scale
-    k_closed_0: float = 0.000887            # Closed airbrakes drag param at sea level
+    # Vehicle mass & aerodynamic drag parameters (loaded from config.yaml -> vehicle/airbrake)
+    burnout_mass_kg: float = float(_VEH["dry_mass_burnout_kg"]) * FLIGHT_CONFIG.mass_scale
+    k_closed_0: float = float(_VEH["k_closed_0"])
     delta_k_max_0: float = AIRBRAKE_CONFIG.delta_k_max_0
     area_curve_exponent: float = AIRBRAKE_CONFIG.deploy_curve_exponent
 
@@ -72,45 +76,45 @@ class ControllerConfig:
     rho_ratio_ref: float = FLIGHT_CONFIG.air_density_ratio
     launch_alt_msl_m: float = FLIGHT_CONFIG.launch_alt_msl_m
 
-    # State machine thresholds
-    liftoff_accel_mps2: float = 25.0        # Specific force threshold for liftoff (~2.5g)
-    liftoff_confirm_s: float = 0.05
-    liftoff_backup_alt_m: float = 6.0
-    burnout_accel_mps2: float = 2.0         # Specific force drops below +2 m/s^2 at burnout
-    burnout_confirm_s: float = 0.08
-    min_burn_time_s: float = 1.20           # Guard against brief thrust dips early in burn
-    apogee_vel_mps: float = -1.0
-    apogee_confirm_s: float = 0.10
-    apogee_drop_m: float = 5.0
-    landed_alt_m: float = 10.0
-    landed_vel_mps: float = 1.5
-    landed_confirm_s: float = 1.0
+    # State machine thresholds (loaded from config.yaml -> controller)
+    liftoff_accel_mps2: float = float(_CTL["liftoff_accel_mps2"])
+    liftoff_confirm_s: float = float(_CTL["liftoff_confirm_s"])
+    liftoff_backup_alt_m: float = float(_CTL["liftoff_backup_alt_m"])
+    burnout_accel_mps2: float = float(_CTL["burnout_accel_mps2"])
+    burnout_confirm_s: float = float(_CTL["burnout_confirm_s"])
+    min_burn_time_s: float = float(_CTL["min_burn_time_s"])
+    apogee_vel_mps: float = float(_CTL["apogee_vel_mps"])
+    apogee_confirm_s: float = float(_CTL["apogee_confirm_s"])
+    apogee_drop_m: float = float(_CTL["apogee_drop_m"])
+    landed_alt_m: float = float(_CTL["landed_alt_m"])
+    landed_vel_mps: float = float(_CTL["landed_vel_mps"])
+    landed_confirm_s: float = float(_CTL["landed_confirm_s"])
 
     # Safety rules (brakes MUST remain at 0.0 whenever any rule trips)
-    deploy_delay_s: float = 0.15            # Settle time after burnout before deploying
-    min_deploy_alt_m: float = 25.0          # Never open close to the ground
-    max_deploy_vel_mps: float = 75.0        # Never open above structural/speed limit
-    min_active_vel_mps: float = 5.0         # Retract before apogee to keep chute clear
-    max_tilt_deg: float = 35.0              # Retract if rocket tilts beyond this from vertical
-    max_coast_time_s: float = 9.0           # Hard flight-time cutoff for active brakes
-    max_consecutive_faults: int = 10        # Retract on sustained invalid sensor inputs
-    tilt_cutoff_latch: bool = True          # Latch retracted for remainder of flight if tilt trips
+    deploy_delay_s: float = float(_CTL["deploy_delay_s"])
+    min_deploy_alt_m: float = float(_CTL["min_deploy_alt_m"])
+    max_deploy_vel_mps: float = float(_CTL["max_deploy_vel_mps"])
+    min_active_vel_mps: float = float(_CTL["min_active_vel_mps"])
+    max_tilt_deg: float = float(_CTL["max_tilt_deg"])
+    max_coast_time_s: float = float(_CTL["max_coast_time_s"])
+    max_consecutive_faults: int = int(_CTL["max_consecutive_faults"])
+    tilt_cutoff_latch: bool = bool(_CTL["tilt_cutoff_latch"])
 
     # Control law & actuator limits
-    apogee_deadband_m: float = 0.10         # Ignore tiny overshoot noise near 0 error
+    apogee_deadband_m: float = float(_CTL["apogee_deadband_m"])
     max_slew_rate_per_s: float = AIRBRAKE_CONFIG.max_rate_per_s
-    bisection_iters: int = 14
-    enable_drag_adaptation: bool = False    # Optional online drag-scale estimation during coast
-    drag_adapt_alpha: float = 0.06          # EMA gain for drag scale update
-    drag_adapt_min_vel_mps: float = 18.0    # Only adapt while dynamic pressure is strong
-    drag_scale_min: float = 0.70
-    drag_scale_max: float = 1.40
+    bisection_iters: int = int(_CTL["bisection_iters"])
+    enable_drag_adaptation: bool = bool(_CTL["enable_drag_adaptation"])
+    drag_adapt_alpha: float = float(_CTL["drag_adapt_alpha"])
+    drag_adapt_min_vel_mps: float = float(_CTL["drag_adapt_min_vel_mps"])
+    drag_scale_min: float = float(_CTL["drag_scale_min"])
+    drag_scale_max: float = float(_CTL["drag_scale_max"])
 
     # Sensor / pad calibration
-    dt_min_s: float = 1e-4
-    dt_max_s: float = 0.25
-    pad_filter_alpha: float = 0.05          # Rolling baseline update rate in PAD_IDLE
-    use_gravity_from_pad: bool = False      # Set True if accel_z has a fixed pad scale offset
+    dt_min_s: float = float(_CTL["dt_min_s"])
+    dt_max_s: float = float(_CTL["dt_max_s"])
+    pad_filter_alpha: float = float(_CTL["pad_filter_alpha"])
+    use_gravity_from_pad: bool = bool(_CTL["use_gravity_from_pad"])
     estimator: EstimatorConfig = field(default_factory=EstimatorConfig)
 
 
