@@ -16,7 +16,7 @@ Extracted directly from `Guided Rocket.ork` via `python -m src.extract_ork` (`da
 | Full-open airbrake apogee (`u = 1` @ burnout) | `205.65 m` (`674.7 ft`) — **`~158 ft` control authority** |
 | OpenRocket reference (`proxy chute @ 4.1 s`) | `248.46 m` (`815.2 ft`), `max v = 68.86 m/s`, `max a = 81.16 m/s²` |
 | Drag params (sea-level $k_0 = \frac{1}{2}\rho_0 C_d A$) | `k_closed_0 = 0.000887 kg/m`, `delta_k_max_0 = 0.001942 kg/m` |
-| Default target apogee | `228.60 m` (`750.0 ft`, centered in `[675, 833] ft` envelope) |
+| Default target apogee | `243.84 m` (`800.0 ft`, inside `[675, 833] ft` baseline envelope) |
 | Flight computer / sensors | Raspberry Pi Zero, BMP581 barometer, BMI088 IMU (50–100 Hz) |
 | Actuator | KST X10 Mini V8.0 (`~0.10 s / 60°` slew, `10.0 /s` normalized rate) |
 
@@ -76,12 +76,11 @@ python -m src.sysid data/launch1.csv --mass-kg 0.617 --out data/calibrated_param
 
 - **Unit & Integration Tests:** `20 passed` (`python -m pytest -v`), including strict AST import isolation check on `controller.py` and `estimator.py`.
 - **OpenRocket Physics Validation (1D, matching proxy @ 4.1 s):** `248.10 m` vs OpenRocket `248.46 m` (`0.14%` diff); `max v = 68.82 m/s` vs `68.86 m/s`.
-- **Nominal Closed-Loop 2D Flight (target `750.0 ft`):** Passive `833.01 ft` → Active **`750.02 ft`** (`+0.02 ft` error, `max u = 0.44`).
-- **300-Trial 2D Monte Carlo** (±3% thrust, ±10 g mass, ±10% closed/brake drag, ±3% air density, 0–6° rod tilt, 2 m/s wind std, randomized sensor noise/bias & servo latency/rate):
-  - Passive (no brakes): mean err `+70.65 ft`, std `54.33 ft`, MAE `75.43 ft` (`24` flights naturally undershot `750 ft` even with brakes closed).
-  - Active (`adapt=False`): mean err `-1.97 ft`, MAE **`3.37 ft`**, P90 `|err| = 5.96 ft`, **`88.7%` within ±5 ft**, **`92.0%` within ±10 ft**.
-  - Active (`adapt=True`): mean err `-2.08 ft`, MAE **`3.30 ft`**, P90 `|err| = 4.87 ft`, **`90.7%` within ±5 ft**, **`92.0%` within ±10 ft**.
-  - Note: Most tilt-cutoff events (`226/300`) occur harmlessly right at apogee tip-over (`vz ≈ 1 m/s`) when the rocket naturally pitches past `35°`.
+- **Nominal Closed-Loop 2D Flight (target `800.0 ft`):** Passive `833.01 ft` → Active **`799.57 ft`** (`-0.43 ft` error, `max u = 0.17`).
+- **300-Trial 2D Monte Carlo (target `800.0 ft`, `adapt=False`)** (±3% thrust, ±10 g mass, ±10% closed/brake drag, ±3% air density, 0–6° rod tilt, 2 m/s wind std, randomized sensor noise/bias & servo latency/rate):
+  - Passive (no brakes): mean err `+20.65 ft`, std `54.33 ft`, MAE `45.32 ft` (`94/300` flights naturally undershot `800 ft` even with brakes closed).
+  - Active (`adapt=False`): mean err `-12.43 ft`, MAE **`13.09 ft`**, P90 `|err| = 47.46 ft`, **`66.7%` within ±5 ft**, **`71.7%` within ±10 ft** (nearly every flight with sufficient energy to clear `800 ft` lands within ±5 ft; removing ballast to push nominal passive apogee up to ~`880–900 ft` will dramatically reduce undershoots).
+  - Note: Most tilt-cutoff events (`229/300`) occur harmlessly right at apogee tip-over (`vz ≈ 1 m/s`) when the rocket naturally pitches past `35°`.
 - **Synthetic Launch 1 SysID Recovery:** Recovered `k_0 = 0.001046 ± 0.000005 kg/m` (true `0.001050 kg/m`, `0.38%` error), accel cross-check `0.001040 kg/m`, trajectory RMSE `0.213 m` (true baro std `0.220 m`), pad noise `baro_alt_std = 0.214 m`, `accel_z_std = 0.173 m/s²`, `gyro_std = 0.0049 rad/s`.
 
 ## Deploying to Raspberry Pi Zero
@@ -92,7 +91,7 @@ Copy only `src/controller.py` and `src/estimator.py` onto the Pi Zero (both supp
 from controller import AirbrakeController, ControllerConfig
 
 ctrl = AirbrakeController(ControllerConfig(
-    target_apogee_m=228.60,       # Set competition target
+    target_apogee_m=243.84,       # Set competition target (800.0 ft)
     k_closed_0=0.001046,          # Paste calibrated k_0 from sysid.py
     delta_k_max_0=0.001942,       # Update after brake flight/wind-tunnel cal
 ))

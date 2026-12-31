@@ -737,7 +737,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="TARC Active Airbrake Flight Simulator")
     parser.add_argument("--mode", choices=["nominal", "mc", "gen-launch1"], default="nominal")
     parser.add_argument("--dim", type=int, choices=[1, 2], default=2)
-    parser.add_argument("--target-ft", type=float, default=750.0)
+    parser.add_argument("--target-ft", type=float, default=800.0)
     parser.add_argument("--trials", type=int, default=300)
     parser.add_argument("--adapt", action="store_true", help="Enable online drag adaptation")
     parser.add_argument("--plot", action="store_true", help="Save PNG plots to plots/")

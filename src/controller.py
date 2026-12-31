@@ -57,8 +57,8 @@ class ControllerConfig:
     calibrated Launch 1 `sysid.py` outputs before active flight.
     """
 
-    # Target apogee (default 750.0 ft = 228.60 m, centered in [675, 833] ft envelope)
-    target_apogee_m: float = 228.60
+    # Target apogee (default 800.0 ft = 243.84 m; baseline [675, 833] ft envelope)
+    target_apogee_m: float = 243.84
 
     # Vehicle mass & aerodynamic drag parameters: k = 0.5 * rho_0 * Cd * A (kg/m)
     burnout_mass_kg: float = 0.617          # 0.579 kg dry + 0.038 kg spent F32 casing

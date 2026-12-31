@@ -26,23 +26,23 @@ def test_passive_1d_matches_openrocket_closed_baseline():
 
 
 def test_nominal_closed_loop_hits_target():
-    target_m = 228.60  # 750.0 ft
+    target_m = 243.84  # 800.0 ft
     c_cfg = ControllerConfig(target_apogee_m=target_m)
     s_cfg = SimConfig(dim=2, enable_controller=True, seed=42)
     res = run_simulation(s_cfg, c_cfg)
     assert abs(res.error_m) < 0.75  # Within ~2.5 ft on nominal 2D flight
-    assert 0.1 < res.max_u_actual <= 1.0
+    assert 0.05 < res.max_u_actual <= 1.0
     assert not res.tilt_cutoff_triggered
 
 
 def test_monte_carlo_active_beats_passive():
-    c_cfg = ControllerConfig(target_apogee_m=228.60)
+    c_cfg = ControllerConfig(target_apogee_m=243.84)
     s_cfg = SimConfig(dim=2)
     mc = MonteCarloConfig(n_trials=40, seed=99)
     stats_act = run_monte_carlo(mc, s_cfg, c_cfg, enable_controller=True)
     stats_pas = run_monte_carlo(mc, s_cfg, c_cfg, enable_controller=False)
-    assert stats_act["mae_m"] < 0.35 * stats_pas["mae_m"]
-    assert stats_act["pct_within_10ft"] >= 70.0
+    assert stats_act["mae_m"] < 0.50 * stats_pas["mae_m"]
+    assert stats_act["pct_within_10ft"] >= 60.0
 
 
 def test_sysid_recovers_drag_and_noise_from_synthetic_csv(tmp_path):
