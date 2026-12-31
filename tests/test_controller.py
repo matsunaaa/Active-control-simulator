@@ -35,10 +35,32 @@ def _imported_modules(py_path: Path) -> set[str]:
 
 
 def test_strict_sil_import_separation():
-    """controller.py and estimator.py must have zero simulator/plotting/NumPy imports."""
-    for fname in ("controller.py", "estimator.py"):
+    """Flight modules must have zero simulator/plotting/NumPy imports."""
+    for fname in ("algorithm.py", "config.py", "controller.py", "estimator.py"):
         mods = _imported_modules(SRC_DIR / fname)
         assert mods.isdisjoint(FORBIDDEN_SIL_IMPORTS), f"{fname} imports forbidden modules: {mods & FORBIDDEN_SIL_IMPORTS}"
+
+
+def test_algorithm_exports_single_public_function():
+    from src import algorithm
+    from src.algorithm import compute_airbrake_cmd
+
+    assert algorithm.__all__ == ["compute_airbrake_cmd"]
+    algorithm._reset(ControllerConfig())
+    cmd = compute_airbrake_cmd(0.01, G0, (0.0, 0.0, 0.0), 0.0, algorithm._active_config)
+    assert isinstance(cmd, float)
+    assert 0.0 <= cmd <= 1.0
+
+
+def test_airbrake_config_derived_parameters():
+    from src.config import AirbrakeConfig, RHO_SEA_LEVEL_KG_M3
+
+    ab = AirbrakeConfig(brake_cd=1.3, brake_area_m2=0.003, deploy_speed_deg_per_s=450.0, full_stroke_deg=90.0)
+    assert math.isclose(ab.max_rate_per_s, 5.0, rel_tol=1e-9)
+    assert math.isclose(ab.delta_k_max_0, 0.5 * RHO_SEA_LEVEL_KG_M3 * 1.3 * 0.003, rel_tol=1e-9)
+
+    ab_ov = AirbrakeConfig(deploy_speed_per_s=7.5)
+    assert math.isclose(ab_ov.max_rate_per_s, 7.5, rel_tol=1e-9)
 
 
 def test_apogee_predictor_matches_rk4():

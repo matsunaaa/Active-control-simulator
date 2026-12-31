@@ -62,3 +62,37 @@ def test_sysid_recovers_drag_and_noise_from_synthetic_csv(tmp_path):
     assert 0.15 < sysid_res.pad_stats.baro_alt_std_m < 0.30
     assert 0.12 < sysid_res.pad_stats.accel_z_std_mps2 < 0.25
     assert sysid_res.traj_rmse_alt_m < 0.40
+
+
+def test_temperature_independent_barometer_formula(tmp_path):
+    """Verify BMP581 sim and sysid use h = 44330 * (1 - (P / P0) ** 0.190295)."""
+    from src.config import ISA_SEA_LEVEL_PRESSURE_PA, alt_isa_to_pressure, pressure_to_alt_isa
+    import numpy as np
+
+    for h_true in (0.0, 85.0, 243.84, 500.0):
+        p = alt_isa_to_pressure(h_true, ISA_SEA_LEVEL_PRESSURE_PA)
+        h_rec = pressure_to_alt_isa(p, ISA_SEA_LEVEL_PRESSURE_PA)
+        assert abs(h_rec - h_true) < 1e-9
+
+    # Sim pressure noise -> exact ISA conversion independent of temp_base_c
+    sn_cold = SensorNoiseConfig(baro_pressure_std_pa=2.0, baro_alt_std_m=0.0, temp_base_c=-10.0)
+    sn_hot = SensorNoiseConfig(baro_pressure_std_pa=2.0, baro_alt_std_m=0.0, temp_base_c=40.0)
+    r_cold = run_simulation(SimConfig(dim=1, enable_controller=False, sensors=sn_cold, seed=5))
+    r_hot = run_simulation(SimConfig(dim=1, enable_controller=False, sensors=sn_hot, seed=5))
+    assert np.allclose(r_cold.pressure_pa, r_hot.pressure_pa, atol=1e-12)
+    assert np.allclose(r_cold.baro_alt_m, r_hot.baro_alt_m, atol=1e-12)
+    # Every row must obey the exact ISA formula
+    expected_h = 44330.0 * (1.0 - (r_cold.pressure_pa / ISA_SEA_LEVEL_PRESSURE_PA) ** 0.190295)
+    assert np.allclose(r_cold.baro_alt_m, expected_h, atol=1e-6)
+
+    # sysid pad baro altitude mean/std must ignore temp_c completely
+    csv_cold = tmp_path / "cold.csv"
+    csv_hot = tmp_path / "hot.csv"
+    r_p_cold = run_simulation(SimConfig(dim=1, pad_wait_s=2.0, stop_after_apogee_s=2.0, enable_controller=False, sensors=sn_cold, seed=9))
+    r_p_hot = run_simulation(SimConfig(dim=1, pad_wait_s=2.0, stop_after_apogee_s=2.0, enable_controller=False, sensors=sn_hot, seed=9))
+    export_flight_csv(r_p_cold, csv_cold)
+    export_flight_csv(r_p_hot, csv_hot)
+    sid_cold, _ = identify_flight(csv_cold)
+    sid_hot, _ = identify_flight(csv_hot)
+    assert abs(sid_cold.pad_stats.baro_alt_mean_m - sid_hot.pad_stats.baro_alt_mean_m) < 1e-6
+    assert abs(sid_cold.pad_stats.baro_alt_std_m - sid_hot.pad_stats.baro_alt_std_m) < 1e-6

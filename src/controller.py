@@ -29,8 +29,10 @@ import math
 from typing import Optional, Tuple
 
 try:
+    from .config import AIRBRAKE_CONFIG, FLIGHT_CONFIG
     from .estimator import EstimatorConfig, KalmanFilter3State
 except ImportError:  # pragma: no cover - supports flat deployment on Pi Zero
+    from config import AIRBRAKE_CONFIG, FLIGHT_CONFIG
     from estimator import EstimatorConfig, KalmanFilter3State
 
 
@@ -57,18 +59,18 @@ class ControllerConfig:
     calibrated Launch 1 `sysid.py` outputs before active flight.
     """
 
-    # Target apogee (default 800.0 ft = 243.84 m; baseline [675, 833] ft envelope)
-    target_apogee_m: float = 243.84
+    # Target apogee (sourced from src/config.py -> FlightConfig)
+    target_apogee_m: float = FLIGHT_CONFIG.target_apogee_m
 
     # Vehicle mass & aerodynamic drag parameters: k = 0.5 * rho_0 * Cd * A (kg/m)
-    burnout_mass_kg: float = 0.617          # 0.579 kg dry + 0.038 kg spent F32 casing
+    burnout_mass_kg: float = 0.617 * FLIGHT_CONFIG.mass_scale
     k_closed_0: float = 0.000887            # Closed airbrakes drag param at sea level
-    delta_k_max_0: float = 0.001942         # Additional drag param at u=1.0 (58 mm, Cd=1.2)
-    area_curve_exponent: float = 1.0        # Maps u -> drag fraction: u^exponent (1.0 = linear)
+    delta_k_max_0: float = AIRBRAKE_CONFIG.delta_k_max_0
+    area_curve_exponent: float = AIRBRAKE_CONFIG.deploy_curve_exponent
 
     # Atmospheric scaling
-    rho_ratio_ref: float = 1.0              # Launch-site rho / 1.225 (adjust for field elevation/temp)
-    launch_alt_msl_m: float = 0.0
+    rho_ratio_ref: float = FLIGHT_CONFIG.air_density_ratio
+    launch_alt_msl_m: float = FLIGHT_CONFIG.launch_alt_msl_m
 
     # State machine thresholds
     liftoff_accel_mps2: float = 25.0        # Specific force threshold for liftoff (~2.5g)
@@ -96,7 +98,7 @@ class ControllerConfig:
 
     # Control law & actuator limits
     apogee_deadband_m: float = 0.10         # Ignore tiny overshoot noise near 0 error
-    max_slew_rate_per_s: float = 10.0       # KST X10 Mini V8.0: ~0.10 s / 60 deg stroke
+    max_slew_rate_per_s: float = AIRBRAKE_CONFIG.max_rate_per_s
     bisection_iters: int = 14
     enable_drag_adaptation: bool = False    # Optional online drag-scale estimation during coast
     drag_adapt_alpha: float = 0.06          # EMA gain for drag scale update

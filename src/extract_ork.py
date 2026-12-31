@@ -80,17 +80,8 @@ def parse_ork(ork_path: Path = DEFAULT_ORK) -> dict:
     cd_closed_med = closed_cds[len(closed_cds) // 2]
     k_closed_0 = 0.5 * rho_0 * cd_closed_med * area_0
 
-    # Proxy airbrake chute inside Guided Rocket.ork (58 mm diameter, Cd = 1.2)
-    brake_cd = 1.2
-    brake_diam_m = 0.058
-    for chute in root.iter("parachute"):
-        if chute.findtext("name") == "Parachute":
-            brake_cd = float(chute.findtext("cd", "1.2"))
-            brake_diam_m = float(chute.findtext("diameter", "0.058"))
-            break
-    brake_area_m2 = math.pi * (0.5 * brake_diam_m) ** 2
-    delta_k_max_0 = 0.5 * rho_0 * brake_cd * brake_area_m2
-
+    # Note: Airbrake geometry/drag/actuator parameters live in `src/config.py`
+    # (`AirbrakeConfig`) so they can be edited explicitly without touching `.ork`.
     motor_elem = root.find(".//motor")
     motor_info = {
         "manufacturer": motor_elem.findtext("manufacturer") if motor_elem is not None else "AeroTech",
@@ -119,11 +110,6 @@ def parse_ork(ork_path: Path = DEFAULT_ORK) -> dict:
         "rho_0_kg_m3": rho_0,
         "cd_closed_median": cd_closed_med,
         "k_closed_0_kg_m": round(k_closed_0, 7),
-        "proxy_brake_cd": brake_cd,
-        "proxy_brake_diameter_m": brake_diam_m,
-        "proxy_brake_area_m2": round(brake_area_m2, 7),
-        "delta_k_max_0_kg_m": round(delta_k_max_0, 7),
-        "k_open_0_kg_m": round(k_closed_0 + delta_k_max_0, 7),
         "proxy_brake_deploy_time_s": proxy_deploy_t,
         "cg_burnout_m": rows[burnout_idx][idx["CG location"]],
         "cp_burnout_m": rows[burnout_idx][idx["CP location"]],
@@ -216,5 +202,5 @@ if __name__ == "__main__":
     print(f"Exported OpenRocket baseline for '{info['simulation_name']}' ({info['motor']['manufacturer']} {info['motor']['designation']}):")
     print(f"  Loaded mass:      {info['loaded_mass_kg']:.4f} kg  |  Burnout mass: {info['burnout_mass_kg']:.4f} kg  |  Dry (no motor): {info['dry_mass_no_motor_kg']:.4f} kg")
     print(f"  k_closed_0:       {info['k_closed_0_kg_m']:.6f} kg/m  (Cd_med={info['cd_closed_median']:.4f}, A_ref={info['ref_area_m2']:.5f} m^2)")
-    print(f"  delta_k_max_0:    {info['delta_k_max_0_kg_m']:.6f} kg/m  (proxy d={info['proxy_brake_diameter_m']*1000:.1f} mm, Cd={info['proxy_brake_cd']:.2f})")
+    print(f"  Airbrake params:  configured explicitly in src/config.py (AirbrakeConfig)")
     print(f"  OR max altitude:  {info['reference_metrics']['max_altitude_m']:.2f} m ({info['reference_metrics']['max_altitude_m']/0.3048:.2f} ft) at {info['reference_metrics']['time_to_apogee_s']:.3f} s")

@@ -29,11 +29,17 @@ from typing import Dict, Optional, Tuple
 import numpy as np
 from scipy.optimize import least_squares
 
+from .config import (
+    ISA_BARO_EXPONENT,
+    ISA_BARO_SCALE_M,
+    ISA_SEA_LEVEL_PRESSURE_PA,
+    RHO_SEA_LEVEL_KG_M3,
+)
 from .controller import G0, isa_density_ratio
 
 
 R_DRY_AIR = 287.058
-RHO_SEA_LEVEL = 1.225
+RHO_SEA_LEVEL = RHO_SEA_LEVEL_KG_M3
 
 REQUIRED_COLUMNS = (
     "timestamp_ms", "pressure_pa", "temp_c", "baro_alt_m",
@@ -158,18 +164,35 @@ def detect_phases(
     return pad_end_idx, liftoff_idx, burnout_idx, apogee_idx
 
 
-def compute_pad_noise(data: Dict[str, np.ndarray], pad_end_idx: int) -> PadNoiseStats:
+def pressure_array_to_alt_isa(
+    pressure_pa: np.ndarray,
+    p0_pa: float = ISA_SEA_LEVEL_PRESSURE_PA,
+) -> np.ndarray:
+    """Compute altitude (m) strictly via temperature-independent ISA pressure ratio.
+
+    h = 44330 * (1 - (P / P0) ** 0.190295)
+    """
+    ratio = np.maximum(1e-6, pressure_pa / p0_pa)
+    return ISA_BARO_SCALE_M * (1.0 - np.power(ratio, ISA_BARO_EXPONENT))
+
+
+def compute_pad_noise(
+    data: Dict[str, np.ndarray],
+    pad_end_idx: int,
+    alt_isa_m: Optional[np.ndarray] = None,
+) -> PadNoiseStats:
     """Measure sensor baseline and noise standard deviations on the pad."""
     sl = slice(0, pad_end_idx)
     p_mean = float(np.mean(data["pressure_pa"][sl]))
     t_mean_c = float(np.mean(data["temp_c"][sl]))
     rho_pad = p_mean / (R_DRY_AIR * max(180.0, t_mean_c + 273.15))
     az_mean = float(np.mean(data["accel_z"][sl]))
+    alt_series = alt_isa_m if alt_isa_m is not None else pressure_array_to_alt_isa(data["pressure_pa"])
     return PadNoiseStats(
         n_samples=int(pad_end_idx),
         duration_s=float(data["time_s"][pad_end_idx - 1] - data["time_s"][0]),
-        baro_alt_mean_m=float(np.mean(data["baro_alt_m"][sl])),
-        baro_alt_std_m=float(np.std(data["baro_alt_m"][sl], ddof=1)),
+        baro_alt_mean_m=float(np.mean(alt_series[sl])),
+        baro_alt_std_m=float(np.std(alt_series[sl], ddof=1)),
         pressure_mean_pa=p_mean,
         pressure_std_pa=float(np.std(data["pressure_pa"][sl], ddof=1)),
         temp_mean_c=t_mean_c,
@@ -228,15 +251,20 @@ def identify_flight(
     ref_area_m2: float = 0.008,
     coast_start_margin_s: float = 0.20,
     coast_end_margin_s: float = 0.30,
+    p0_pa: float = ISA_SEA_LEVEL_PRESSURE_PA,
 ) -> Tuple[SysIdResult, Dict[str, np.ndarray]]:
-    """Run full system identification on a passive flight CSV log."""
+    """Run full system identification on a passive flight CSV log.
+
+    Barometer altitude is always computed strictly from `pressure_pa` via the
+    temperature-independent ISA formula `h = 44330 * (1 - (P / P0) ** 0.190295)`.
+    """
     data = load_flight_csv(csv_path)
     t = data["time_s"]
-    alt = data["baro_alt_m"]
+    alt = pressure_array_to_alt_isa(data["pressure_pa"], p0_pa=p0_pa)
     az = data["accel_z"]
 
     pad_end_idx, liftoff_idx, burnout_idx, apogee_idx = detect_phases(t, alt, az)
-    pad_stats = compute_pad_noise(data, pad_end_idx)
+    pad_stats = compute_pad_noise(data, pad_end_idx, alt_isa_m=alt)
     alt_agl = alt - pad_stats.baro_alt_mean_m
     rho_ratio_ref = pad_stats.rho_pad_kg_m3 / RHO_SEA_LEVEL
 

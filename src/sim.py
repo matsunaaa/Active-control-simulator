@@ -1,14 +1,21 @@
 """1D/2D rocket flight simulator, sensor/servo models, and Monte Carlo runner.
 
-Uses the AeroTech F32T thrust curve and baseline parameters extracted from
+Uses the AeroTech F32T thrust curve and closed-rocket parameters extracted from
 `Guided Rocket.ork` (default `dt = 0.01 s`, RK4 sub-stepping for accuracy).
-Drives the exact same standalone `AirbrakeController` class deployed on the
-Raspberry Pi Zero.
+
+Airbrake, flight, and sensor noise defaults are centralized in `src/config.py`.
+Active control calls the pluggable function `compute_airbrake_cmd` imported
+from `src/algorithm.py`, so you can swap or edit the control law without
+touching physics code.
+
+Barometer math is strictly temperature-independent ISA:
+    h = 44330 * (1 - (P / P0) ** 0.190295)
 
 CLI usage examples:
     python -m src.sim --mode nominal --plot
-    python -m src.sim --mode mc --trials 500 --plot
-    python -m src.sim --mode mc --trials 500 --adapt --dim 2
+    python -m src.sim --mode nominal --target-ft 800 --wind-mps 3 --wind-dir-deg 180 --rod-tilt-deg 4
+    python -m src.sim --mode nominal --brake-cd 1.35 --deploy-speed-deg-s 480 --baro-p-std-pa 2.0
+    python -m src.sim --mode mc --trials 300 --plot
     python -m src.sim --mode gen-launch1 --out data/synthetic_launch1.csv
 """
 
@@ -18,20 +25,31 @@ import argparse
 from collections import deque
 import csv
 from dataclasses import dataclass, field, replace
-import json
 import math
 from pathlib import Path
-from typing import Callable, Deque, Dict, List, Optional, Tuple
+from typing import Dict, Deque, List, Optional, Tuple
 
 import numpy as np
 
+from . import algorithm as _algorithm_mod
+from .algorithm import compute_airbrake_cmd
+from .config import (
+    AIRBRAKE_CONFIG,
+    AirbrakeConfig,
+    FLIGHT_CONFIG,
+    FlightConfig,
+    ISA_SEA_LEVEL_PRESSURE_PA,
+    SENSOR_NOISE_CONFIG,
+    SensorNoiseConfig,
+    alt_isa_to_pressure,
+    pressure_to_alt_isa,
+)
 from .controller import (
     AirbrakeController,
     ControllerConfig,
     G0,
     isa_density_ratio,
 )
-from .estimator import EstimatorConfig
 
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -39,8 +57,6 @@ DATA_DIR = ROOT_DIR / "data"
 DEFAULT_THRUST_CSV = DATA_DIR / "f32t_thrust_curve.csv"
 DEFAULT_BASELINE_JSON = DATA_DIR / "vehicle_baseline.json"
 DEFAULT_PLOTS_DIR = ROOT_DIR / "plots"
-
-R_DRY_AIR = 287.058
 
 
 @dataclass
@@ -86,54 +102,39 @@ class MotorCurve:
 class VehicleParams:
     """Physical truth parameters for the rocket simulation."""
 
-    dry_mass_burnout_kg: float = 0.617       # Rocket + spent motor casing
-    k_closed_0: float = 0.000887             # Sea-level 0.5*rho_0*Cd*A (brakes closed)
-    delta_k_max_0: float = 0.001942          # Additional sea-level k at u=1.0
-    area_curve_exponent: float = 1.0
-    ref_area_m2: float = 0.008               # Reference area from Guided Rocket.ork
-    launch_rod_length_m: float = 1.0
-    launch_rod_angle_deg: float = 0.0        # Tilt from vertical (+x direction)
+    dry_mass_burnout_kg: float = 0.617 * FLIGHT_CONFIG.mass_scale
+    k_closed_0: float = 0.000887                                 # Sea-level 0.5*rho_0*Cd*A (closed)
+    delta_k_max_0: float = AIRBRAKE_CONFIG.delta_k_max_0         # From src/config.py AirbrakeConfig
+    area_curve_exponent: float = AIRBRAKE_CONFIG.deploy_curve_exponent
+    ref_area_m2: float = 0.008                                   # Reference area from Guided Rocket.ork
+    launch_rod_length_m: float = FLIGHT_CONFIG.launch_rod_length_m
+    launch_rod_angle_deg: float = FLIGHT_CONFIG.launch_rod_tilt_deg
     # 2D stability/aerodynamic parameters
-    static_margin_m: float = 0.137           # CP - CG at burnout (0.436 - 0.299)
-    cn_alpha_per_rad: float = 9.5            # Normal force slope (typical 3-fin rocket)
-    moi_pitch_kg_m2: float = 0.032           # Longitudinal moment of inertia
-    pitch_damping: float = 0.035             # Pitch rate damping coefficient (N*m*s/rad)
+    static_margin_m: float = 0.137                               # CP - CG at burnout (0.436 - 0.299)
+    cn_alpha_per_rad: float = 9.5                                # Normal force slope (3-fin rocket)
+    moi_pitch_kg_m2: float = 0.032                               # Longitudinal moment of inertia
+    pitch_damping: float = 0.035                                 # Pitch rate damping (N*m*s/rad)
     # Environment
-    rho_ratio_ref: float = 1.0
-    launch_alt_msl_m: float = 0.0
-    wind_mps: float = 0.0                    # Constant horizontal wind (+x)
+    rho_ratio_ref: float = FLIGHT_CONFIG.air_density_ratio
+    launch_alt_msl_m: float = FLIGHT_CONFIG.launch_alt_msl_m
+    wind_mps: float = FLIGHT_CONFIG.wind_x_mps                   # Projected wind in 2D pitch plane (+x)
     wind_gust_std_mps: float = 0.0
-    thrust_scale: float = 1.0
+    thrust_scale: float = FLIGHT_CONFIG.thrust_scale
     # Recovery proxy (disabled during apogee control eval; optional for passive descent)
     chute_enabled: bool = False
     chute_delay_after_apogee_s: float = 1.0
-    chute_k_0: float = 0.089                 # ~12 in drogue proxy
+    chute_k_0: float = 0.089
     main_chute_alt_m: float = 121.92
-    main_chute_k_0: float = 0.35             # ~24 in main chute proxy
-
-
-@dataclass
-class SensorNoiseConfig:
-    """Realistic BMP581 barometer + BMI088 IMU noise/bias model."""
-
-    baro_alt_std_m: float = 0.20             # BMP581 RMS altitude noise (m)
-    baro_bias_m: float = 0.0                 # Constant altitude offset (m)
-    pressure_base_pa: float = 101325.0
-    temp_base_c: float = 15.0
-    accel_std_mps2: float = 0.15             # BMI088 accel RMS noise (m/s^2)
-    accel_bias_mps2: float = 0.0             # Vertical accel bias (m/s^2)
-    accel_sat_mps2: float = 156.9064         # +/-16g BMI088 range
-    gyro_std_rps: float = 0.005              # BMI088 gyro RMS noise (rad/s)
-    gyro_bias_rps: Tuple[float, float, float] = (0.0, 0.0, 0.0)
+    main_chute_k_0: float = 0.35
 
 
 @dataclass
 class ServoConfig:
-    """KST X10 Mini V8.0 Digital Metal Gear Servo actuator dynamics."""
+    """Servo actuator dynamics (defaults sourced from `src/config.py`)."""
 
-    max_rate_per_s: float = 10.0             # ~0.10 s per 60 deg full stroke
-    latency_s: float = 0.02                  # Command-to-motion transport delay
-    deadband: float = 0.003                  # Minimum command change before moving
+    max_rate_per_s: float = AIRBRAKE_CONFIG.max_rate_per_s
+    latency_s: float = AIRBRAKE_CONFIG.servo_latency_s
+    deadband: float = AIRBRAKE_CONFIG.servo_deadband
 
 
 @dataclass
@@ -149,7 +150,7 @@ class SimConfig:
     controller_period_steps: int = 1         # 1 => 100 Hz, 2 => 50 Hz
     enable_controller: bool = True
     vehicle: VehicleParams = field(default_factory=VehicleParams)
-    sensors: SensorNoiseConfig = field(default_factory=SensorNoiseConfig)
+    sensors: SensorNoiseConfig = field(default_factory=lambda: replace(SENSOR_NOISE_CONFIG))
     servo: ServoConfig = field(default_factory=ServoConfig)
     seed: Optional[int] = 42
 
@@ -208,13 +209,13 @@ class MonteCarloConfig:
 
     n_trials: int = 200
     seed: int = 12345
-    thrust_scale_std: float = 0.03           # +/-3% 1-sigma (~+/-9% 3-sigma)
-    mass_std_kg: float = 0.010               # +/-10 g 1-sigma
-    k_closed_rel_std: float = 0.10           # +/-10% closed drag uncertainty
-    delta_k_rel_std: float = 0.10            # +/-10% airbrake drag uncertainty
-    rho_rel_std: float = 0.03                # +/-3% air density / temp variation
-    launch_angle_max_deg: float = 6.0        # Uniform [0, max_deg] rod tilt
-    wind_mps_std: float = 2.0                # Gaussian wind speed (m/s)
+    thrust_scale_std: float = 0.03
+    mass_std_kg: float = 0.010
+    k_closed_rel_std: float = 0.10
+    delta_k_rel_std: float = 0.10
+    rho_rel_std: float = 0.03
+    launch_angle_max_deg: float = 6.0
+    wind_mps_std: float = 2.0
     wind_gust_std_mps: float = 0.5
     baro_std_range_m: Tuple[float, float] = (0.12, 0.35)
     baro_bias_std_m: float = 0.5
@@ -226,14 +227,42 @@ class MonteCarloConfig:
     area_exp_range: Tuple[float, float] = (0.85, 1.25)
 
 
-def _alt_to_pressure_temp(
-    alt_m: float, p0_pa: float = 101325.0, t0_c: float = 15.0
+def _simulate_barometer(
+    true_alt_m: float,
+    sn: SensorNoiseConfig,
+    rng: np.random.Generator,
 ) -> Tuple[float, float]:
-    t0_k = t0_c + 273.15
-    lapse = 0.0065
-    t_k = max(200.0, t0_k - lapse * alt_m)
-    p_pa = p0_pa * (t_k / t0_k) ** (G0 / (R_DRY_AIR * lapse))
-    return p_pa, t_k - 273.15
+    """Simulate BMP581/PNUT pressure & altitude using temperature-independent ISA math.
+
+    Always enforces:
+        h = 44330 * (1 - (P / P0) ** 0.190295)
+    """
+    p0 = sn.pressure_base_pa if sn.pressure_base_pa > 0 else ISA_SEA_LEVEL_PRESSURE_PA
+    p_true = alt_isa_to_pressure(true_alt_m, p0)
+
+    # 1) Optional direct pressure noise (Pa)
+    p_meas = p_true
+    if sn.baro_pressure_std_pa > 0.0:
+        p_meas = max(100.0, p_meas + float(rng.normal(0.0, sn.baro_pressure_std_pa)))
+
+    # Convert pressure strictly via temperature-independent ISA formula
+    alt_meas = pressure_to_alt_isa(p_meas, p0) + sn.baro_bias_m
+
+    # 2) Optional altitude-domain noise (kept strictly consistent with pressure_pa)
+    if sn.baro_alt_std_m > 0.0:
+        alt_meas += float(rng.normal(0.0, sn.baro_alt_std_m))
+    if sn.baro_alt_std_m > 0.0 or sn.baro_bias_m != 0.0:
+        p_meas = alt_isa_to_pressure(alt_meas, p0)
+
+    return p_meas, alt_meas
+
+
+def _clamp01(x: float) -> float:
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    return float(x)
 
 
 def run_simulation(
@@ -242,13 +271,23 @@ def run_simulation(
     motor: Optional[MotorCurve] = None,
     controller: Optional[AirbrakeController] = None,
 ) -> SimResult:
-    """Run a single closed-loop (or passive) 1D/2D flight simulation."""
+    """Run a single closed-loop (or passive) 1D/2D flight simulation.
+
+    When `controller` is None (default), invokes the pluggable
+    `src.algorithm.compute_airbrake_cmd(dt, accel_z, gyro, baro_alt_m, config)`
+    so swapping `src/algorithm.py` requires zero edits to this simulator.
+    """
     cfg = sim_cfg if sim_cfg is not None else SimConfig()
     c_cfg = ctrl_cfg if ctrl_cfg is not None else ControllerConfig()
     mot = motor if motor is not None else MotorCurve.from_csv()
-    ctrl = controller if controller is not None else AirbrakeController(c_cfg)
-    if controller is None:
-        ctrl.reset()
+
+    use_pluggable = controller is None
+    if use_pluggable:
+        reset_fn = getattr(_algorithm_mod, "_reset", None)
+        if callable(reset_fn):
+            reset_fn(c_cfg)
+    else:
+        controller.reset()
 
     rng = np.random.default_rng(cfg.seed)
     v = cfg.vehicle
@@ -281,7 +320,7 @@ def run_simulation(
     tilt_cutoff_triggered = False
 
     def drag_k_sea_level(u: float) -> float:
-        u_c = max(0.0, min(1.0, u))
+        u_c = _clamp01(u)
         return v.k_closed_0 + v.delta_k_max_0 * (u_c ** v.area_curve_exponent)
 
     def deriv(
@@ -327,7 +366,6 @@ def run_simulation(
 
         on_rod = math.hypot(xs, zs) < v.launch_rod_length_m and vzs >= 0.0
         if on_rod:
-            # Constrain to launch rod direction
             a_along = (T - drag_axial) / m - G0 * bz
             if not is_lifted and a_along <= 0.0:
                 return (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, G0 * bz)
@@ -335,13 +373,11 @@ def run_simulation(
             az_net = a_along * bz
             return (vxs, vzs, ax, az_net, 0.0, 0.0, (T - drag_axial) / m)
 
-        # Free flight aerodynamics (normal force + restoring weathercock moment)
         if v_sq > 0.25 and not (v.chute_enabled and apogee_reached):
             alpha = math.atan2(v_norm, abs(v_axial) + 1e-6)
             alpha_clamped = max(-0.5, min(0.5, alpha))
             q_dyn = 0.5 * rho * v_sq
             f_norm = -q_dyn * v.ref_area_m2 * v.cn_alpha_per_rad * alpha_clamped
-            # Restoring torque: positive alpha (airflow from +n) pitches nose toward +n (omega > 0)
             torque = q_dyn * v.ref_area_m2 * v.cn_alpha_per_rad * alpha_clamped * v.static_margin_m
             torque -= v.pitch_damping * om
             alpha_rot = torque / max(1e-4, v.moi_pitch_kg_m2)
@@ -357,6 +393,18 @@ def run_simulation(
             fz -= chute_k * v_tot * vrz
 
         return (vxs, vzs, fx / m, fz / m, om, alpha_rot, (T - drag_axial) / m)
+
+    def _active_telemetry() -> Tuple[float, float, float, str, str]:
+        ctrl_obj = getattr(_algorithm_mod, "_controller", None) if use_pluggable else controller
+        if ctrl_obj is not None:
+            return (
+                ctrl_obj.est_alt_m,
+                ctrl_obj.est_vel_mps,
+                ctrl_obj.predicted_apogee_m,
+                ctrl_obj.state.value,
+                ctrl_obj.status_reason,
+            )
+        return (0.0, 0.0, 0.0, "ACTIVE", "custom_algorithm")
 
     # Logs
     logs: Dict[str, list] = {
@@ -378,15 +426,14 @@ def run_simulation(
         t_flight = t_log - cfg.pad_wait_s
         wind_now = v.wind_mps + (rng.normal(0.0, v.wind_gust_std_mps) if v.wind_gust_std_mps > 0.0 else 0.0)
 
-        # Evaluate instantaneous true body-axis specific force
         _, _, _, az_true, _, _, az_spec_true = deriv(
             (x, z, vx, vz, theta, omega), t_flight, u_actual, wind_now, lifted_off
         )
 
-        # Generate sensor measurements
-        p_true, temp_now = _alt_to_pressure_temp(z, sn.pressure_base_pa, sn.temp_base_c)
-        baro_meas = z + sn.baro_bias_m + float(rng.normal(0.0, sn.baro_alt_std_m))
-        p_meas, _ = _alt_to_pressure_temp(baro_meas, sn.pressure_base_pa, sn.temp_base_c)
+        # Temperature-independent BMP581/PNUT barometer simulation
+        p_meas, baro_meas = _simulate_barometer(z, sn, rng)
+        # Reference temperature logged to CSV (never used in barometer altitude math)
+        temp_now = sn.temp_base_c - 0.0065 * z
 
         az_meas = az_spec_true + sn.accel_bias_mps2 + float(rng.normal(0.0, sn.accel_std_mps2))
         az_meas = max(-sn.accel_sat_mps2, min(sn.accel_sat_mps2, az_meas))
@@ -397,23 +444,31 @@ def run_simulation(
         gy_meas = omega + sn.gyro_bias_rps[1] + float(rng.normal(0.0, sn.gyro_std_rps))
         gz_meas = sn.gyro_bias_rps[2] + float(rng.normal(0.0, sn.gyro_std_rps))
 
-        # Run flight controller at configured rate
+        # Run flight controller / pluggable algorithm at configured rate
         if cfg.enable_controller and (step % max(1, cfg.controller_period_steps) == 0):
             ctrl_dt = dt * max(1, cfg.controller_period_steps)
-            u_cmd = ctrl.update(ctrl_dt, az_meas, (gx_meas, gy_meas, gz_meas), baro_meas)
-            if ctrl.status_reason in ("tilt_exceeded", "tilt_cutoff_latched"):
+            if use_pluggable:
+                u_cmd = _clamp01(compute_airbrake_cmd(ctrl_dt, az_meas, (gx_meas, gy_meas, gz_meas), baro_meas, c_cfg))
+            else:
+                u_cmd = _clamp01(controller.update(ctrl_dt, az_meas, (gx_meas, gy_meas, gz_meas), baro_meas))
+            _, _, _, _, reason_now = _active_telemetry()
+            if reason_now in ("tilt_exceeded", "tilt_cutoff_latched"):
                 tilt_cutoff_triggered = True
         elif not cfg.enable_controller:
             u_cmd = 0.0
 
-        # Servo latency & rate limiting (KST X10 Mini V8.0)
+        # Servo latency & rate limiting
         cmd_buf.append(u_cmd)
         u_delayed = cmd_buf[0]
         if abs(u_delayed - u_actual) >= sv.deadband or u_delayed == 0.0:
             max_step = sv.max_rate_per_s * dt
             u_actual = max(0.0, min(1.0, u_actual + max(-max_step, min(max_step, u_delayed - u_actual))))
 
-        # Log current step
+        if cfg.enable_controller:
+            est_alt, est_vel, pred_ap, state_now, reason_now = _active_telemetry()
+        else:
+            est_alt, est_vel, pred_ap, state_now, reason_now = (0.0, 0.0, 0.0, "PASSIVE", "passive")
+
         logs["time_s"].append(t_log)
         logs["x_m"].append(x)
         logs["alt_m"].append(z)
@@ -423,11 +478,11 @@ def run_simulation(
         logs["tilt_deg"].append(math.degrees(theta))
         logs["u_cmd"].append(u_cmd)
         logs["u_actual"].append(u_actual)
-        logs["est_alt_m"].append(ctrl.est_alt_m if cfg.enable_controller else 0.0)
-        logs["est_vel_mps"].append(ctrl.est_vel_mps if cfg.enable_controller else 0.0)
-        logs["pred_apogee_m"].append(ctrl.predicted_apogee_m if cfg.enable_controller else 0.0)
-        logs["state"].append(ctrl.state.value if cfg.enable_controller else "PASSIVE")
-        logs["status_reason"].append(ctrl.status_reason if cfg.enable_controller else "passive")
+        logs["est_alt_m"].append(est_alt)
+        logs["est_vel_mps"].append(est_vel)
+        logs["pred_apogee_m"].append(pred_ap)
+        logs["state"].append(state_now)
+        logs["status_reason"].append(reason_now)
         logs["pressure_pa"].append(p_meas)
         logs["temp_c"].append(temp_now)
         logs["baro_alt_m"].append(baro_meas)
@@ -438,7 +493,6 @@ def run_simulation(
         logs["gyro_y"].append(gy_meas)
         logs["gyro_z"].append(gz_meas)
 
-        # Track summary peaks
         if z > apogee_alt:
             apogee_alt = z
             apogee_time = t_flight
@@ -452,7 +506,6 @@ def run_simulation(
         if t_flight > 0.5 and vz < 0.0 and not apogee_reached:
             apogee_reached = True
 
-        # Early termination checks
         if apogee_reached and cfg.stop_after_apogee_s > 0.0:
             if t_flight >= apogee_time + cfg.stop_after_apogee_s:
                 break
@@ -484,7 +537,7 @@ def run_simulation(
                 x = z = vx = vz = omega = 0.0
                 theta = rod_angle
 
-    target_m = ctrl.cfg.target_apogee_m
+    target_m = c_cfg.target_apogee_m
     u_arr = np.array(logs["u_actual"], dtype=float)
 
     return SimResult(
@@ -571,18 +624,19 @@ def run_monte_carlo(
     for i in range(mc.n_trials):
         vp = replace(
             b_sim.vehicle,
-            thrust_scale=float(max(0.85, min(1.15, rng.normal(1.0, mc.thrust_scale_std)))),
+            thrust_scale=float(max(0.85, min(1.15, rng.normal(b_sim.vehicle.thrust_scale, mc.thrust_scale_std)))),
             dry_mass_burnout_kg=float(max(0.50, b_sim.vehicle.dry_mass_burnout_kg + rng.normal(0.0, mc.mass_std_kg))),
             k_closed_0=float(max(0.0004, b_sim.vehicle.k_closed_0 * rng.normal(1.0, mc.k_closed_rel_std))),
             delta_k_max_0=float(max(0.0008, b_sim.vehicle.delta_k_max_0 * rng.normal(1.0, mc.delta_k_rel_std))),
-            rho_ratio_ref=float(max(0.85, min(1.15, rng.normal(1.0, mc.rho_rel_std)))),
+            rho_ratio_ref=float(max(0.85, min(1.15, rng.normal(b_sim.vehicle.rho_ratio_ref, mc.rho_rel_std)))),
             area_curve_exponent=float(rng.uniform(*mc.area_exp_range)),
             launch_rod_angle_deg=float(rng.uniform(0.0, mc.launch_angle_max_deg)) if b_sim.dim == 2 else 0.0,
-            wind_mps=float(rng.normal(0.0, mc.wind_mps_std)) if b_sim.dim == 2 else 0.0,
+            wind_mps=float(rng.normal(b_sim.vehicle.wind_mps, mc.wind_mps_std)) if b_sim.dim == 2 else 0.0,
             wind_gust_std_mps=mc.wind_gust_std_mps if b_sim.dim == 2 else 0.0,
         )
         sn = replace(
             b_sim.sensors,
+            baro_pressure_std_pa=0.0,
             baro_alt_std_m=float(rng.uniform(*mc.baro_std_range_m)),
             baro_bias_m=float(rng.normal(0.0, mc.baro_bias_std_m)),
             accel_std_mps2=float(rng.uniform(*mc.accel_std_range_mps2)),
@@ -669,7 +723,7 @@ def _plot_nominal(res_active: SimResult, res_passive: SimResult, out_path: Path)
     ax.grid(alpha=0.3)
 
     ax = axes[1, 0]
-    ax.plot(res_active.time_s, res_active.u_cmd, "--", color="#9467bd", label="Controller cmd")
+    ax.plot(res_active.time_s, res_active.u_cmd, "--", color="#9467bd", label="Algorithm cmd")
     ax.plot(res_active.time_s, res_active.u_actual, color="#2ca02c", lw=2, label="Servo actual")
     ax.set_ylim(-0.05, 1.08)
     ax.set_ylabel("Airbrake Deployment (0–1)")
@@ -679,7 +733,8 @@ def _plot_nominal(res_active: SimResult, res_passive: SimResult, out_path: Path)
 
     ax = axes[1, 1]
     valid = res_active.pred_apogee_m > 0
-    ax.plot(res_active.time_s[valid], res_active.pred_apogee_m[valid] / 0.3048, color="#1f77b4", lw=1.8, label="Predicted Apogee")
+    if np.any(valid):
+        ax.plot(res_active.time_s[valid], res_active.pred_apogee_m[valid] / 0.3048, color="#1f77b4", lw=1.8, label="Predicted Apogee")
     ax.axhline(res_active.target_apogee_m / 0.3048, color="#d62728", ls="-.", lw=1, label="Target")
     ax.set_ylabel("Predicted Apogee (ft)")
     ax.set_xlabel("Time (s)")
@@ -737,28 +792,96 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="TARC Active Airbrake Flight Simulator")
     parser.add_argument("--mode", choices=["nominal", "mc", "gen-launch1"], default="nominal")
     parser.add_argument("--dim", type=int, choices=[1, 2], default=2)
-    parser.add_argument("--target-ft", type=float, default=800.0)
     parser.add_argument("--trials", type=int, default=300)
     parser.add_argument("--adapt", action="store_true", help="Enable online drag adaptation")
     parser.add_argument("--plot", action="store_true", help="Save PNG plots to plots/")
     parser.add_argument("--out", type=Path, default=DATA_DIR / "synthetic_launch1.csv")
+
+    # Flight parameter overrides (defaults from src/config.py -> FLIGHT_CONFIG)
+    parser.add_argument("--target-ft", type=float, default=FLIGHT_CONFIG.target_apogee_ft)
+    parser.add_argument("--wind-mps", type=float, default=FLIGHT_CONFIG.wind_speed_mps)
+    parser.add_argument("--wind-dir-deg", type=float, default=FLIGHT_CONFIG.wind_direction_deg)
+    parser.add_argument("--rod-tilt-deg", type=float, default=FLIGHT_CONFIG.launch_rod_tilt_deg)
+    parser.add_argument("--mass-scale", type=float, default=FLIGHT_CONFIG.mass_scale)
+    parser.add_argument("--thrust-scale", type=float, default=FLIGHT_CONFIG.thrust_scale)
+    parser.add_argument("--rho-ratio", type=float, default=FLIGHT_CONFIG.air_density_ratio)
+
+    # Airbrake parameter overrides (defaults from src/config.py -> AIRBRAKE_CONFIG)
+    parser.add_argument("--brake-cd", type=float, default=AIRBRAKE_CONFIG.brake_cd)
+    parser.add_argument("--brake-area-m2", type=float, default=AIRBRAKE_CONFIG.brake_area_m2)
+    parser.add_argument("--brake-exp", type=float, default=AIRBRAKE_CONFIG.deploy_curve_exponent)
+    parser.add_argument("--deploy-speed-deg-s", type=float, default=AIRBRAKE_CONFIG.deploy_speed_deg_per_s)
+    parser.add_argument("--deploy-speed-per-s", type=float, default=AIRBRAKE_CONFIG.deploy_speed_per_s)
+
+    # Sensor noise overrides (defaults from src/config.py -> SENSOR_NOISE_CONFIG)
+    parser.add_argument("--baro-p-std-pa", type=float, default=SENSOR_NOISE_CONFIG.baro_pressure_std_pa)
+    parser.add_argument("--baro-alt-std-m", type=float, default=SENSOR_NOISE_CONFIG.baro_alt_std_m)
+    parser.add_argument("--baro-bias-m", type=float, default=SENSOR_NOISE_CONFIG.baro_bias_m)
+    parser.add_argument("--accel-std", type=float, default=SENSOR_NOISE_CONFIG.accel_std_mps2)
+    parser.add_argument("--accel-bias", type=float, default=SENSOR_NOISE_CONFIG.accel_bias_mps2)
+    parser.add_argument("--gyro-std", type=float, default=SENSOR_NOISE_CONFIG.gyro_std_rps)
+
     args = parser.parse_args()
 
-    target_m = args.target_ft * 0.3048
-    c_cfg = ControllerConfig(target_apogee_m=target_m, enable_drag_adaptation=args.adapt)
-    s_cfg = SimConfig(dim=args.dim)
+    ab_cfg = AirbrakeConfig(
+        brake_cd=args.brake_cd,
+        brake_area_m2=args.brake_area_m2,
+        deploy_curve_exponent=args.brake_exp,
+        deploy_speed_deg_per_s=args.deploy_speed_deg_s,
+        deploy_speed_per_s=args.deploy_speed_per_s,
+    )
+    fl_cfg = FlightConfig(
+        target_apogee_ft=args.target_ft,
+        wind_speed_mps=args.wind_mps,
+        wind_direction_deg=args.wind_dir_deg,
+        launch_rod_tilt_deg=args.rod_tilt_deg,
+        mass_scale=args.mass_scale,
+        thrust_scale=args.thrust_scale,
+        air_density_ratio=args.rho_ratio,
+    )
+    sn_cfg = SensorNoiseConfig(
+        baro_pressure_std_pa=args.baro_p_std_pa,
+        baro_alt_std_m=args.baro_alt_std_m,
+        baro_bias_m=args.baro_bias_m,
+        accel_std_mps2=args.accel_std,
+        accel_bias_mps2=args.accel_bias,
+        gyro_std_rps=args.gyro_std,
+    )
+
+    c_cfg = ControllerConfig(
+        target_apogee_m=fl_cfg.target_apogee_m,
+        burnout_mass_kg=0.617 * fl_cfg.mass_scale,
+        delta_k_max_0=ab_cfg.delta_k_max_0,
+        area_curve_exponent=ab_cfg.deploy_curve_exponent,
+        rho_ratio_ref=fl_cfg.air_density_ratio,
+        max_slew_rate_per_s=ab_cfg.max_rate_per_s,
+        enable_drag_adaptation=args.adapt,
+    )
+    vp = VehicleParams(
+        dry_mass_burnout_kg=0.617 * fl_cfg.mass_scale,
+        delta_k_max_0=ab_cfg.delta_k_max_0,
+        area_curve_exponent=ab_cfg.deploy_curve_exponent,
+        launch_rod_angle_deg=fl_cfg.launch_rod_tilt_deg,
+        rho_ratio_ref=fl_cfg.air_density_ratio,
+        wind_mps=fl_cfg.wind_x_mps,
+        thrust_scale=fl_cfg.thrust_scale,
+    )
+    sv_cfg = ServoConfig(
+        max_rate_per_s=ab_cfg.max_rate_per_s,
+        latency_s=ab_cfg.servo_latency_s,
+        deadband=ab_cfg.servo_deadband,
+    )
+    s_cfg = SimConfig(dim=args.dim, vehicle=vp, sensors=sn_cfg, servo=sv_cfg)
 
     if args.mode == "gen-launch1":
-        # Generate a realistic passive Launch 1 flight with slightly different drag/noise
-        # so sysid.py can demonstrate parameter recovery end-to-end.
-        vp = replace(s_cfg.vehicle, k_closed_0=0.00105, wind_mps=1.5, launch_rod_angle_deg=2.5)
-        sn = replace(s_cfg.sensors, baro_alt_std_m=0.22, accel_std_mps2=0.18, accel_bias_mps2=0.15)
-        passive_cfg = replace(s_cfg, pad_wait_s=2.0, stop_after_apogee_s=2.0, enable_controller=False, vehicle=vp, sensors=sn, seed=7)
+        vp_l1 = replace(vp, k_closed_0=0.00105, wind_mps=1.5, launch_rod_angle_deg=2.5)
+        sn_l1 = replace(sn_cfg, baro_pressure_std_pa=0.0, baro_alt_std_m=0.22, accel_std_mps2=0.18, accel_bias_mps2=0.15)
+        passive_cfg = replace(s_cfg, pad_wait_s=2.0, stop_after_apogee_s=2.0, enable_controller=False, vehicle=vp_l1, sensors=sn_l1, seed=7)
         res = run_simulation(passive_cfg, c_cfg)
         export_flight_csv(res, args.out)
         print(f"Wrote synthetic passive Launch 1 log to {args.out} ({len(res.time_s)} rows)")
-        print(f"  True k_closed_0={vp.k_closed_0:.6f} kg/m, apogee={res.apogee_m:.2f} m ({res.apogee_ft:.2f} ft)")
-        print(f"  True baro_std={sn.baro_alt_std_m:.3f} m, accel_std={sn.accel_std_mps2:.3f} m/s^2, gyro_std={sn.gyro_std_rps:.4f} rad/s")
+        print(f"  True k_closed_0={vp_l1.k_closed_0:.6f} kg/m, apogee={res.apogee_m:.2f} m ({res.apogee_ft:.2f} ft)")
+        print(f"  True baro_std={sn_l1.baro_alt_std_m:.3f} m, accel_std={sn_l1.accel_std_mps2:.3f} m/s^2, gyro_std={sn_l1.gyro_std_rps:.4f} rad/s")
         return
 
     if args.mode == "nominal":
@@ -776,7 +899,6 @@ def main() -> None:
             print(f"Saved plot: {plot_path}")
         return
 
-    # Monte Carlo mode
     mc_cfg = MonteCarloConfig(n_trials=args.trials)
     stats_act = run_monte_carlo(mc_cfg, s_cfg, c_cfg, enable_controller=True)
     stats_pas = run_monte_carlo(mc_cfg, s_cfg, c_cfg, enable_controller=False)
